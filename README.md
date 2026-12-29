@@ -2,6 +2,7 @@
 
 **Incremental Btrfs backup (`btrfs send | btrfs receive`) and bare-metal disaster recovery toolkit for Linux — with optional LUKS2 encryption, EFI backup, subvolume auto-reconstruction, and zero-risk loopback testing.**
 
+[![CI](https://github.com/nazagf/btrfs-backup-suite/actions/workflows/ci.yml/badge.svg)](https://github.com/nazagf/btrfs-backup-suite/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Shell: Bash 5+](https://img.shields.io/badge/Shell-Bash%205%2B-green.svg)](https://www.gnu.org/software/bash/)
 [![Filesystem: Btrfs](https://img.shields.io/badge/Filesystem-Btrfs-orange.svg)](https://btrfs.readthedocs.io/)

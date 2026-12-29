@@ -70,6 +70,8 @@ LIVE_CLEANUP_ON_DIE=0
 FOUND_HDD_MNT=""
 FOUND_BACKUP_DIR=""
 FOUND_HDD_DEV=""
+SELECTED_PART=""
+SB_SIGNED_OK=1
 CHOSEN_SNAP_PATH=""
 RESTORED_RESUME_OFFSET=""
 declare -a ORIG_ARGS=()
@@ -204,6 +206,11 @@ load_config() {
 is_valid_uuid() {
     local u="$1"
     [[ "$u" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]]
+}
+
+dir_is_nonempty() {
+    local d="$1"
+    [[ -d "$d" ]] && find "$d" -mindepth 1 -maxdepth 1 -print -quit 2>/dev/null | grep -q .
 }
 
 # Extract the Btrfs root UUID from a restored /etc/fstab
@@ -614,7 +621,9 @@ ensure_running_from_ram_in_live() {
             if [[ -z "${RESTORE_HDD_DEV:-}" ]] && [[ "$(blkid -s TYPE -o value "$mnt_src" 2>/dev/null || true)" == "btrfs" ]]; then
                 export RESTORE_HDD_DEV="$mnt_src"
             fi
-            umount /mnt 2>/dev/null && ok "Released /mnt (assistant is running 100% from RAM)." || true
+            if umount /mnt 2>/dev/null; then
+                ok "Released /mnt (assistant is running 100% from RAM)."
+            fi
         fi
     fi
 }
@@ -800,7 +809,9 @@ locate_backup_hdd_ro() {
     mkdir -p "$LIVE_HDD_MNT"
     local dev
     for dev in "${candidates[@]}"; do
-        mountpoint -q "$LIVE_HDD_MNT" 2>/dev/null && umount "$LIVE_HDD_MNT" 2>/dev/null || true
+        if mountpoint -q "$LIVE_HDD_MNT" 2>/dev/null; then
+            umount "$LIVE_HDD_MNT" 2>/dev/null || true
+        fi
         if mount -t btrfs -o ro "$dev" "$LIVE_HDD_MNT" 2>/dev/null; then
             bdir=$(resolve_backup_subdir_in_mount "$LIVE_HDD_MNT" "$require_full" || true)
             if [[ -n "$bdir" ]]; then
@@ -919,7 +930,7 @@ receive_snapshot_as_rw() {
     fi
 
     step "Receiving snapshot ${snap_name} -> ${dest_subvol}..."
-    if command -v pv &>/dev/null; then
+    if command -v pv &>/dev/null && [[ -t 2 ]]; then
         local rc=0
         btrfs send "${send_opts[@]}" "$snap_src" | pv -trb | btrfs receive "${top_mnt}/" || rc=$?
         reset_tty_after_pv
@@ -988,7 +999,7 @@ reconstruct_btrfs_filesystem() {
                     btrfs subvolume create "$cache_p" >/dev/null
                     chown "${u_uid}:${u_gid}" "$cache_p"
                     chmod 0700 "$cache_p"
-                elif [[ -d "$cache_p" && "$(stat -c %i "$cache_p" 2>/dev/null || echo 0)" != "256" ]] && [[ -z "$(ls -A "$cache_p" 2>/dev/null)" ]]; then
+                elif [[ -d "$cache_p" && "$(stat -c %i "$cache_p" 2>/dev/null || echo 0)" != "256" ]] && ! dir_is_nonempty "$cache_p"; then
                     rmdir "$cache_p"
                     btrfs subvolume create "$cache_p" >/dev/null
                     chown "${u_uid}:${u_gid}" "$cache_p"
@@ -1101,7 +1112,9 @@ reconstruct_btrfs_filesystem() {
                 if [[ -f "${top_mnt}/${ROOT_SUBVOL}/etc/group" ]]; then
                     journal_gid=$(awk -F: '$1=="systemd-journal" {print $3; exit}' "${top_mnt}/${ROOT_SUBVOL}/etc/group" 2>/dev/null || true)
                 fi
-                [[ "$journal_gid" =~ ^[0-9]+$ ]] && chown "0:${journal_gid}" "${top_mnt}/${sv}/journal" 2>/dev/null || true
+                if [[ "$journal_gid" =~ ^[0-9]+$ ]]; then
+                    chown "0:${journal_gid}" "${top_mnt}/${sv}/journal" 2>/dev/null || true
+                fi
                 chattr +C "${top_mnt}/${sv}/journal" 2>/dev/null || true
             fi
 
@@ -1291,10 +1304,16 @@ cleanup_restore_sim() {
         if [[ -n "$m" ]] && mountpoint -q "$m" 2>/dev/null; then
             umount -R "$m" 2>/dev/null || true
         fi
-        [[ -n "$m" ]] && rmdir "$m" 2>/dev/null || true
+        if [[ -n "$m" ]]; then
+            rmdir "$m" 2>/dev/null || true
+        fi
     done
-    [[ -n "$SIM_DST_LOOP" ]] && losetup -d "$SIM_DST_LOOP" 2>/dev/null || true
-    [[ -n "$SIM_SRC_LOOP" ]] && losetup -d "$SIM_SRC_LOOP" 2>/dev/null || true
+    if [[ -n "$SIM_DST_LOOP" ]]; then
+        losetup -d "$SIM_DST_LOOP" 2>/dev/null || true
+    fi
+    if [[ -n "$SIM_SRC_LOOP" ]]; then
+        losetup -d "$SIM_SRC_LOOP" 2>/dev/null || true
+    fi
     rm -f "$SIM_SRC_IMG" "$SIM_DST_IMG" 2>/dev/null || true
 }
 
@@ -1404,54 +1423,74 @@ EOF
     mkdir -p "$SIM_DST_MNT"
     mount "$SIM_DST_LOOP" "$SIM_DST_MNT"
 
-    [[ "$(blkid -s UUID -o value "$SIM_DST_LOOP")" == "$sim_uuid" ]] \
-        && ok "Exact Btrfs UUID preserved (${sim_uuid})." \
-        || die "Btrfs UUID mismatch."
+    if [[ "$(blkid -s UUID -o value "$SIM_DST_LOOP")" == "$sim_uuid" ]]; then
+        ok "Exact Btrfs UUID preserved (${sim_uuid})."
+    else
+        die "Btrfs UUID mismatch."
+    fi
 
     local sv
     for sv in @ @home @libvirt @log @tmp @snapshots @swap; do
-        [[ "$(stat -c %i "${SIM_DST_MNT}/${sv}")" == "256" ]] \
-            || die "Missing or non-subvolume (expected inode 256): ${sv}"
+        if [[ "$(stat -c %i "${SIM_DST_MNT}/${sv}")" != "256" ]]; then
+            die "Missing or non-subvolume (expected inode 256): ${sv}"
+        fi
     done
     ok "All 7 top-level subvolumes verified (inode 256)."
 
-    [[ "$(sha256sum "${SIM_DST_MNT}/@/canary-root.txt" | awk '{print $1}')" == "$hash_root" ]] \
-        && ok "Root SHA-256 verified." || die "Root SHA-256 mismatch."
-    [[ "$(sha256sum "${SIM_DST_MNT}/@home/testuser/canary-home.txt" | awk '{print $1}')" == "$hash_home" ]] \
-        && ok "Home SHA-256 verified." || die "Home SHA-256 mismatch."
-    [[ "$(stat -c %i "${SIM_DST_MNT}/@home/testuser/.cache")" == "256" ]] \
-        && [[ ! -e "${SIM_DST_MNT}/@home/testuser/.cache/temp.bin" ]] \
-        && ok "Nested ~/.cache subvolume recreated cleanly (inode 256)." \
-        || die "~/.cache subvolume check failed."
-    [[ -f "${SIM_DST_MNT}/@/etc/libvirt/qemu/example-vm.xml" ]] \
-        && ok "libvirt .aux_metadata reintegrated into @/etc/libvirt/qemu/." \
-        || die "libvirt XML reintegration failed."
-    [[ "$(stat -c %a "${SIM_DST_MNT}/@tmp")" == "1777" ]] \
+    if [[ "$(sha256sum "${SIM_DST_MNT}/@/canary-root.txt" | awk '{print $1}')" == "$hash_root" ]]; then
+        ok "Root SHA-256 verified."
+    else
+        die "Root SHA-256 mismatch."
+    fi
+    if [[ "$(sha256sum "${SIM_DST_MNT}/@home/testuser/canary-home.txt" | awk '{print $1}')" == "$hash_home" ]]; then
+        ok "Home SHA-256 verified."
+    else
+        die "Home SHA-256 mismatch."
+    fi
+    if [[ "$(stat -c %i "${SIM_DST_MNT}/@home/testuser/.cache")" == "256" ]] && [[ ! -e "${SIM_DST_MNT}/@home/testuser/.cache/temp.bin" ]]; then
+        ok "Nested ~/.cache subvolume recreated cleanly (inode 256)."
+    else
+        die "~/.cache subvolume check failed."
+    fi
+    if [[ -f "${SIM_DST_MNT}/@/etc/libvirt/qemu/example-vm.xml" ]]; then
+        ok "libvirt .aux_metadata reintegrated into @/etc/libvirt/qemu/."
+    else
+        die "libvirt XML reintegration failed."
+    fi
+    if [[ "$(stat -c %a "${SIM_DST_MNT}/@tmp")" == "1777" ]] \
         && [[ "$(stat -c %a "${SIM_DST_MNT}/@snapshots")" == "750" ]] \
-        && [[ "$(stat -c %a "${SIM_DST_MNT}/@swap/swapfile")" == "600" ]] \
-        && ok "Special permissions verified (@tmp=1777, @snapshots=0750, swapfile=0600)." \
-        || die "Special permissions check failed."
+        && [[ "$(stat -c %a "${SIM_DST_MNT}/@swap/swapfile")" == "600" ]]; then
+        ok "Special permissions verified (@tmp=1777, @snapshots=0750, swapfile=0600)."
+    else
+        die "Special permissions check failed."
+    fi
 
     # Verify plain vs LUKS boot config rewriting
     configure_mkinitcpio_hooks "${SIM_DST_MNT}/@/etc/mkinitcpio.conf" "plain"
     local plain_cmd
     plain_cmd=$(update_kernel_cmdline_line "$(cat "${SIM_DST_MNT}/@/etc/kernel/cmdline")" "plain" "$sim_uuid" "@" "" "cryptroot" "$RESTORED_RESUME_OFFSET" 1)
-    [[ "$plain_cmd" != *"rd.luks"* && "$plain_cmd" == *"resume_offset=${RESTORED_RESUME_OFFSET}"* ]] \
-        && ok "Plain-mode kernel cmdline & mkinitcpio hook conversion verified." \
-        || die "Plain-mode boot config check failed."
+    if [[ "$plain_cmd" != *"rd.luks"* && "$plain_cmd" == *"resume_offset=${RESTORED_RESUME_OFFSET}"* ]]; then
+        ok "Plain-mode kernel cmdline & mkinitcpio hook conversion verified."
+    else
+        die "Plain-mode boot config check failed."
+    fi
 
     local fake_luks="aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
     configure_mkinitcpio_hooks "${SIM_DST_MNT}/@/etc/mkinitcpio.conf" "luks"
     local luks_cmd
     luks_cmd=$(update_kernel_cmdline_line "$plain_cmd" "luks" "$sim_uuid" "@" "$fake_luks" "cryptroot" "$RESTORED_RESUME_OFFSET" 1)
-    [[ "$luks_cmd" == *"rd.luks.name=${fake_luks}=cryptroot"* ]] \
-        && ok "LUKS2-mode kernel cmdline & mkinitcpio hook conversion verified." \
-        || die "LUKS2-mode boot config check failed."
+    if [[ "$luks_cmd" == *"rd.luks.name=${fake_luks}=cryptroot"* ]]; then
+        ok "LUKS2-mode kernel cmdline & mkinitcpio hook conversion verified."
+    else
+        die "LUKS2-mode boot config check failed."
+    fi
 
     update_grub_default_file "${SIM_DST_MNT}/@/etc/default/grub" "luks" "$sim_uuid" "$fake_luks" "cryptroot" "$RESTORED_RESUME_OFFSET" 1
-    grep -q "rd.luks.name=${fake_luks}=cryptroot" "${SIM_DST_MNT}/@/etc/default/grub" \
-        && ok "GRUB_CMDLINE_LINUX update verified." \
-        || die "GRUB config update failed."
+    if grep -q "rd.luks.name=${fake_luks}=cryptroot" "${SIM_DST_MNT}/@/etc/default/grub"; then
+        ok "GRUB_CMDLINE_LINUX update verified."
+    else
+        die "GRUB config update failed."
+    fi
 
     cleanup_restore_sim
     trap - EXIT INT TERM
@@ -1505,7 +1544,9 @@ cmd_restore_header() {
     local sel=""
     read -r -p "  Choose header backup to restore [${def_idx} = latest]: " sel
     sel="${sel:-$def_idx}"
-    [[ "$sel" =~ ^[0-9]+$ ]] && (( sel >= 1 && sel <= ${#hdrs[@]} )) || die "Invalid selection."
+    if ! [[ "$sel" =~ ^[0-9]+$ ]] || (( sel < 1 || sel > ${#hdrs[@]} )); then
+        die "Invalid selection."
+    fi
     local chosen_hdr="${hdrs[$((sel-1))]}"
 
     echo ""
@@ -1557,8 +1598,9 @@ choose_snapshot_from_hdd() {
     local choice=""
     read -r -p "  Choose snapshot for ${prefix} [Enter = ${def_idx}]: " choice
     choice="${choice:-$def_idx}"
-    [[ "$choice" =~ ^[0-9]+$ ]] && (( choice >= 1 && choice <= ${#snaps[@]} )) \
-        || die "Invalid snapshot choice for '${prefix}'."
+    if ! [[ "$choice" =~ ^[0-9]+$ ]] || (( choice < 1 || choice > ${#snaps[@]} )); then
+        die "Invalid snapshot choice for '${prefix}'."
+    fi
     CHOSEN_SNAP_PATH="${snaps[$((choice-1))]}"
     ok "Using: ${C_BOLD}$(basename "$CHOSEN_SNAP_PATH")${C_RESET}"
 }
@@ -1655,8 +1697,11 @@ cmd_live_restore() {
 
     step "PHASE 1 · Preparing Live ISO Recovery Environment"
     if [[ -n "$CONSOLE_KEYMAP" ]]; then
-        loadkeys "$CONSOLE_KEYMAP" && ok "Console keymap loaded: ${CONSOLE_KEYMAP}" \
-            || warn "Could not load keymap '${CONSOLE_KEYMAP}'; verify keyboard layout."
+        if loadkeys "$CONSOLE_KEYMAP"; then
+            ok "Console keymap loaded: ${CONSOLE_KEYMAP}"
+        else
+            warn "Could not load keymap '${CONSOLE_KEYMAP}'; verify keyboard layout."
+        fi
     fi
     if (( LIVE_QUIET_DMESG == 1 )); then
         dmesg -n 1 2>/dev/null || true
@@ -1681,7 +1726,7 @@ cmd_live_restore() {
     # Load optional backup-manifest.conf hints (non-sensitive layout metadata)
     local manifest_uuid="" manifest_root_sv="" manifest_home_sv="" manifest_efi_mnt="" manifest_bl_hint=""
     if [[ -f "${FOUND_BACKUP_DIR}/backup-manifest.conf" ]] && bash -n "${FOUND_BACKUP_DIR}/backup-manifest.conf" 2>/dev/null; then
-        # shellcheck disable=SC1091
+        # shellcheck disable=SC1090
         source "${FOUND_BACKUP_DIR}/backup-manifest.conf"
         manifest_uuid="${MANIFEST_BTRFS_UUID:-}"
         manifest_root_sv="${MANIFEST_ROOT_SUBVOL:-}"
@@ -1728,7 +1773,9 @@ cmd_live_restore() {
         read -r -p "  Unmount and close them cleanly before proceeding? [Y/n]: " cl_ans
         if [[ "${cl_ans,,}" != "n" ]]; then
             umount -R /mnt 2>/dev/null || true
-            [[ -b "/dev/mapper/${LUKS_MAPPER_NAME}" ]] && cryptsetup close "$LUKS_MAPPER_NAME" 2>/dev/null || true
+            if [[ -b "/dev/mapper/${LUKS_MAPPER_NAME}" ]]; then
+                cryptsetup close "$LUKS_MAPPER_NAME" 2>/dev/null || true
+            fi
         fi
     fi
     findmnt -rn -S "$TARGET_ROOT_DEV" &>/dev/null \
@@ -1896,12 +1943,12 @@ cmd_live_restore() {
         mkdir -p "/mnt${efi_mount}"
         mount "$TARGET_ESP_DEV" "/mnt${efi_mount}" || die "Failed to mount ESP '${TARGET_ESP_DEV}' at '/mnt${efi_mount}'."
 
-        if [[ -d "${FOUND_BACKUP_DIR}/${EFI_DEST_DIR}" ]] && [[ -n "$(ls -A "${FOUND_BACKUP_DIR}/${EFI_DEST_DIR}" 2>/dev/null)" ]]; then
+        if dir_is_nonempty "${FOUND_BACKUP_DIR}/${EFI_DEST_DIR}"; then
             info "Restoring ${efi_mount} from '${FOUND_BACKUP_DIR}/${EFI_DEST_DIR}/'..."
             rsync -rt --delete "${FOUND_BACKUP_DIR}/${EFI_DEST_DIR}/" "/mnt${efi_mount}/" \
                 || warn "rsync reported warnings while syncing EFI; continuing with bootloader rebuild."
             ok "${efi_mount} restored from external backup."
-        elif [[ -d /mnt/.bootbackup ]] && [[ -n "$(ls -A /mnt/.bootbackup 2>/dev/null)" ]]; then
+        elif dir_is_nonempty /mnt/.bootbackup; then
             info "Restoring ${efi_mount} from internal /.bootbackup/..."
             rsync -rt --delete /mnt/.bootbackup/ "/mnt${efi_mount}/" || true
             ok "${efi_mount} restored from /.bootbackup."
@@ -1972,10 +2019,12 @@ cmd_live_restore() {
                         local esp_disk esp_partnum
                         esp_disk=$(parent_disk_of "$TARGET_ESP_DEV")
                         esp_partnum=$(lsblk -ndo PARTN "$TARGET_ESP_DEV" 2>/dev/null || echo 1)
-                        efibootmgr --create --disk "$esp_disk" --part "$esp_partnum" \
-                            --label "Linux UKI" --loader "\\EFI\\Linux\\$(basename "$first_uki")" \
-                            && ok "UEFI boot entry created." \
-                            || warn "Could not write UEFI NVRAM entry."
+                        if efibootmgr --create --disk "$esp_disk" --part "$esp_partnum" \
+                            --label "Linux UKI" --loader "\\EFI\\Linux\\$(basename "$first_uki")"; then
+                            ok "UEFI boot entry created."
+                        else
+                            warn "Could not write UEFI NVRAM entry."
+                        fi
                     fi
                 fi
             fi

@@ -43,6 +43,14 @@ declare -a CLI_TARGETS=()
 declare -a ORIG_ARGS=()
 
 # Runtime mount & cleanup state
+LOADED_CONFIG="(built-in defaults)"
+TARGET_USER=""
+USER_HOME=""
+TGT_PREFIX=""
+TGT_MOUNT=""
+TGT_HOOK=""
+TGT_SNAP_DIR=""
+declare -a FOUND_LOCAL_SNAPS=()
 EXT_MNT=""
 DEST_ROOT=""
 ACTIVE_LOCAL_SNAP=""
@@ -618,7 +626,8 @@ backup_target_spec() {
     esac
 
     # Build collision-free snapshot name
-    local new_name="${prefix}_$(date +%F)"
+    local new_name
+    new_name="${prefix}_$(date +%F)"
     if [[ -e "${snap_dir}/${new_name}" || -e "${DEST_ROOT}/${new_name}" ]]; then
         new_name="${prefix}_$(date +%F_%H%M)"
     fi
@@ -678,7 +687,7 @@ backup_target_spec() {
     if [[ -n "$parent_snap" ]]; then
         ok "Common parent found on both disks: ${C_BOLD}${parent_name}${C_RESET}"
         info "Sending INCREMENTAL stream (-p ${parent_name} -> ${new_name})..."
-        if command -v pv &>/dev/null; then
+        if command -v pv &>/dev/null && [[ -t 2 ]]; then
             btrfs send "${send_opts[@]}" -p "$parent_snap" "$new_local_snap" \
                 | pv -trb \
                 | btrfs receive "$DEST_ROOT/" || send_status=$?
@@ -690,7 +699,7 @@ backup_target_spec() {
     else
         warn "No common read-only parent snapshot found for '${prefix}_*'."
         info "Sending FULL stream of ${new_name} (this subvolume only; nested subvolumes excluded)..."
-        if command -v pv &>/dev/null; then
+        if command -v pv &>/dev/null && [[ -t 2 ]]; then
             btrfs send "${send_opts[@]}" "$new_local_snap" \
                 | pv -trb \
                 | btrfs receive "$DEST_ROOT/" || send_status=$?

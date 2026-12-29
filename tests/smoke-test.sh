@@ -20,15 +20,6 @@ trap 'rm -rf "$TMP_DIR"' EXIT
 ok()   { echo "[PASS] $*"; PASS=$((PASS + 1)); }
 fail() { echo "[FAIL] $*" >&2; FAIL=$((FAIL + 1)); }
 
-assert_eq() {
-    local actual="$1" expected="$2" label="$3"
-    if [[ "$actual" == "$expected" ]]; then
-        ok "$label"
-    else
-        fail "$label (expected: '${expected}', got: '${actual}')"
-    fi
-}
-
 assert_contains() {
     local haystack="$1" needle="$2" label="$3"
     if [[ "$haystack" == *"$needle"* ]]; then
@@ -92,8 +83,8 @@ fi
 
 echo ""
 echo "=== 3. Unit Tests — btrfs-backup.sh Pure Helpers ==="
-(
-    # shellcheck disable=SC1091
+if (
+    # shellcheck disable=SC1090,SC1091
     source "${REPO_ROOT}/btrfs-backup.sh"
 
     # Config loading & precedence
@@ -107,7 +98,9 @@ BACKUP_TARGETS=(
     "data:/srv/data:none:/srv/.snapshots"
 )
 EOF
+    # shellcheck disable=SC2034
     CLI_CONFIG="${TMP_DIR}/custom.conf"
+    # shellcheck disable=SC2034
     CLI_DEST=""
     unset BTRFS_BACKUP_DEST || true
     load_config
@@ -115,10 +108,12 @@ EOF
     [[ "$BACKUP_SUBDIR" == "my-host" ]] || exit 12
     [[ "$MAX_EXTERNAL_KEEP" == "7" ]] || exit 13
 
+    # shellcheck disable=SC2034
     BTRFS_BACKUP_DEST="/mnt/from-env"
     load_config
     [[ "$EXT_MNT" == "/mnt/from-env" ]] || exit 14
 
+    # shellcheck disable=SC2034
     CLI_DEST="/mnt/from-cli"
     load_config
     [[ "$EXT_MNT" == "/mnt/from-cli" ]] || exit 15
@@ -133,13 +128,16 @@ EOF
     # Reject invalid prefix (path traversal) & invalid hook
     ! parse_target_spec "../evil:/" 2>/dev/null || exit 18
     ! parse_target_spec "root:/:badhook" 2>/dev/null || exit 19
-) && ok "btrfs-backup.sh config precedence & target spec parser" \
-  || fail "btrfs-backup.sh unit test subshell failed"
+); then
+    ok "btrfs-backup.sh config precedence & target spec parser"
+else
+    fail "btrfs-backup.sh unit test subshell failed"
+fi
 
 echo ""
 echo "=== 4. Unit Tests — btrfs-restore.sh Pure Helpers ==="
-(
-    # shellcheck disable=SC1091
+if (
+    # shellcheck disable=SC1090,SC1091
     source "${REPO_ROOT}/btrfs-restore.sh"
 
     # UUID validation
@@ -228,8 +226,11 @@ options root=UUID=11111111-2222-3333-4444-555555555555 rw rootflags=subvol=@ qui
 EOF
     update_systemd_boot_entries "${TMP_DIR}/esp" "luks" "$btrfs_u" "@" "$luks_u" "cryptroot" "" 1 >/dev/null
     grep -q "^options rd.luks.name=${luks_u}=cryptroot rd.luks.options=${luks_u}=discard root=UUID=${btrfs_u}" "${TMP_DIR}/esp/loader/entries/linux.conf" || exit 40
-) && ok "btrfs-restore.sh fstab/UUID/cmdline/mkinitcpio/GRUB/systemd-boot helpers" \
-  || fail "btrfs-restore.sh unit test subshell failed"
+); then
+    ok "btrfs-restore.sh fstab/UUID/cmdline/mkinitcpio/GRUB/systemd-boot helpers"
+else
+    fail "btrfs-restore.sh unit test subshell failed"
+fi
 
 echo ""
 echo "=== 5. Privacy Audit (No Hardcoded Personal Data) ==="
