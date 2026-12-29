@@ -1450,7 +1450,7 @@ EOF
     if [[ "$(stat -c %i "${SIM_DST_MNT}/@home/testuser/.cache")" == "256" ]] && [[ ! -e "${SIM_DST_MNT}/@home/testuser/.cache/temp.bin" ]]; then
         ok "Nested ~/.cache subvolume recreated cleanly (inode 256)."
     else
-        die "~/.cache subvolume check failed."
+        die "Nested ~/.cache subvolume check failed."
     fi
     if [[ -f "${SIM_DST_MNT}/@/etc/libvirt/qemu/example-vm.xml" ]]; then
         ok "libvirt .aux_metadata reintegrated into @/etc/libvirt/qemu/."
@@ -1726,7 +1726,7 @@ cmd_live_restore() {
     # Load optional backup-manifest.conf hints (non-sensitive layout metadata)
     local manifest_uuid="" manifest_root_sv="" manifest_home_sv="" manifest_efi_mnt="" manifest_bl_hint=""
     if [[ -f "${FOUND_BACKUP_DIR}/backup-manifest.conf" ]] && bash -n "${FOUND_BACKUP_DIR}/backup-manifest.conf" 2>/dev/null; then
-        # shellcheck disable=SC1090
+        # shellcheck disable=SC1090,SC1091
         source "${FOUND_BACKUP_DIR}/backup-manifest.conf"
         manifest_uuid="${MANIFEST_BTRFS_UUID:-}"
         manifest_root_sv="${MANIFEST_ROOT_SUBVOL:-}"
@@ -1843,12 +1843,15 @@ cmd_live_restore() {
         die "Invalid mode selection: '${mode_opt}'"
     fi
 
+    local home_summary="(none)"
+    [[ -n "$snap_home" ]] && home_summary="$(basename "$snap_home") -> subvol '${HOME_SUBVOL}'"
+
     echo ""
     echo -e "${C_BOLD}==============================================================================${C_RESET}"
     echo -e "${C_YELLOW}  BARE-METAL RESTORE SUMMARY${C_RESET}"
     echo -e "  • Source (READ-ONLY) : ${C_BOLD}${FOUND_HDD_DEV}${C_RESET} (${FOUND_BACKUP_DIR})"
     echo -e "  • Root snapshot      : ${C_BOLD}$(basename "$snap_root")${C_RESET} -> subvol '${ROOT_SUBVOL}'"
-    echo -e "  • Home snapshot      : ${C_BOLD}${snap_home:+$(basename "$snap_home") -> subvol '${HOME_SUBVOL}'}${snap_home:-(none)}${C_RESET}"
+    echo -e "  • Home snapshot      : ${C_BOLD}${home_summary}${C_RESET}"
     echo -e "  • Target to FORMAT   : ${C_RED}${C_BOLD}${TARGET_ROOT_DEV}${C_RESET} (mode: ${C_BOLD}${restore_mode^^}${C_RESET})"
     echo -e "  • Btrfs UUID         : ${C_BOLD}${final_btrfs_uuid}${C_RESET} (metadata: ${BTRFS_METADATA_PROFILE})"
     echo -e "  • Target ESP         : ${C_BOLD}${TARGET_ESP_DEV:-(none / skip)}${C_RESET}"

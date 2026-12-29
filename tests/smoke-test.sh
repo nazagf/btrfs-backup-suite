@@ -108,7 +108,7 @@ EOF
     [[ "$BACKUP_SUBDIR" == "my-host" ]] || exit 12
     [[ "$MAX_EXTERNAL_KEEP" == "7" ]] || exit 13
 
-    # shellcheck disable=SC2034
+    # shellcheck disable=SC2030,SC2034
     BTRFS_BACKUP_DEST="/mnt/from-env"
     load_config
     [[ "$EXT_MNT" == "/mnt/from-env" ]] || exit 14

@@ -323,7 +323,9 @@ detect_external_disk() {
     fi
 
     if [[ -z "$EXT_MNT" ]] || [[ ! -d "$EXT_MNT" ]] || ! findmnt -rn -t btrfs "$EXT_MNT" &>/dev/null; then
-        err "No mounted Btrfs backup destination found${EXT_MNT:+ at: '${EXT_MNT}'}."
+        local dest_hint=""
+        [[ -n "$EXT_MNT" ]] && dest_hint=" at: '${EXT_MNT}'"
+        err "No mounted Btrfs backup destination found${dest_hint}."
         echo -e "  Connect and mount your external Btrfs drive, or specify it via:"
         echo -e "  ${C_BOLD}$(basename "$0") --dest /path/to/backup-drive${C_RESET}  (or set BACKUP_DEST in config.conf)"
         return 1
