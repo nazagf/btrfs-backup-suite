@@ -1,0 +1,10 @@
+# Personal machine-specific configuration (keep out of git)
+config.conf
+*.local.conf
+
+# Backup / temporary files
+*.bak
+*.restore.bak
+*.img
+*.log
+.DS_Store
